@@ -38,7 +38,7 @@ LOG_FILE="$(cd "$(dirname "$LOG_FILE")" && pwd)/$(basename "$LOG_FILE")"
 #         exit 1
 #     fi
 # fi
-PYTHON_PATH="/home/models/.venv/bin/python"
+PYTHON_PATH="/home/models/venv/llm/bin/python"
 
 # 颜色定义
 RED='\033[0;31m'
@@ -306,7 +306,7 @@ start_server() {
     
     # 设置显存参数
     local GPU_MEMORY_UTIL
-    local MAX_MODEL_LEN="4096"   # 默认最大序列长度
+    local MAX_MODEL_LEN="40960"   # 默认最大序列长度
     
     # 优先使用自定义显存使用率，否则根据模型大小自动调整
     if [ -n "$CUSTOM_GPU_MEMORY_UTIL" ]; then
@@ -316,16 +316,16 @@ start_server() {
         # 根据模型名称调整参数
         if [[ "$MODEL_NAME" == *"1.7B"* || "$MODEL_NAME" == *"1.8B"* ]]; then
             GPU_MEMORY_UTIL="0.4"  # 小模型使用40%显存
-            MAX_MODEL_LEN="8192"
+            MAX_MODEL_LEN="40960"
         elif [[ "$MODEL_NAME" == *"2.8B"* || "$MODEL_NAME" == *"3B"* ]]; then
             GPU_MEMORY_UTIL="0.5"  # 中等模型使用50%显存
-            MAX_MODEL_LEN="6144"
+            MAX_MODEL_LEN="40960"
         elif [[ "$MODEL_NAME" == *"7B"* || "$MODEL_NAME" == *"8B"* ]]; then
             GPU_MEMORY_UTIL="0.7"  # 大模型使用70%显存
-            MAX_MODEL_LEN="4096"
+            MAX_MODEL_LEN="40960"
         else
             GPU_MEMORY_UTIL="0.6"  # 未知模型使用60%显存
-            MAX_MODEL_LEN="4096"
+            MAX_MODEL_LEN="40960"
         fi
         echo "🔧 显存配置: 根据模型大小自动设置 ${GPU_MEMORY_UTIL} (${MODEL_NAME})"
     fi
