@@ -28,7 +28,7 @@ tools = [{
 
 print(f"Current model: {client.models.list().data[0].id}")
 response = client.chat.completions.create(
-    model=client.models.list().data[0],
+    model=client.models.list().data[0].id,
     messages=[{"role": "user", "content": "What's the weather like in Beijing, China?"}],
     tools=tools,
     tool_choice="auto"
