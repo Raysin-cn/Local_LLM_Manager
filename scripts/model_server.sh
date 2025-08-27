@@ -11,7 +11,7 @@ else
     echo -e "\033[0;31m❌ 错误: .env 文件不存在\033[0m"
     exit 1
 fi
-# 设置vLLM引擎版本（解决某些模型的FlashAttention兼容性问题）
+# 设置vLLM引擎版本（部分模型在V1引擎上更稳定）
 export VLLM_USE_V1=0
 
 # 配置参数
@@ -27,18 +27,8 @@ CUSTOM_GPU_MEMORY_UTIL=""              # 自定义GPU显存使用率
 MODEL_ROOT="$(cd "$(dirname "$MODEL_ROOT")" && pwd)/$(basename "$MODEL_ROOT")"
 LOG_FILE="$(cd "$(dirname "$LOG_FILE")" && pwd)/$(basename "$LOG_FILE")"
 
-# 设置Python解释器路径
-# if [ -z "$PYTHON_PATH" ]; then
-#     PYTHON_PATH=$(which python3)
-#     if [ -z "$PYTHON_PATH" ]; then
-#         PYTHON_PATH=$(which python)
-#     fi
-#     if [ -z "$PYTHON_PATH" ]; then
-#         echo -e "\033[0;31m❌ 错误: 未找到Python解释器\033[0m"
-#         exit 1
-#     fi
-# fi
-PYTHON_PATH="/home/models/venv/llm/bin/python"
+# 使用命令行解析可用的 Python 解释器（在检查时确定）
+
 
 # 颜色定义
 RED='\033[0;31m'
@@ -102,17 +92,22 @@ list_models() {
 
 # 函数：检查Python解释器
 check_python() {
-    if [ ! -x "$PYTHON_PATH" ]; then
-        echo -e "${RED}❌ 错误: Python解释器不存在或不可执行: $PYTHON_PATH${NC}"
+    # 解析可用 Python 命令
+    if command -v python >/dev/null 2>&1; then
+        PY_CMD="python"
+    elif command -v python3 >/dev/null 2>&1; then
+        PY_CMD="python3"
+    else
+        echo -e "${RED}❌ 错误: 未找到可用的 Python 解释器，请安装 python3 并确保在 PATH 中${NC}"
         return 1
     fi
-    
-    # 检查Python版本和必要的包
-    if ! "$PYTHON_PATH" -c "import vllm" 2>/dev/null; then
-        echo -e "${RED}❌ 错误: vllm包未安装，请先安装必要的依赖${NC}"
+
+    # 检查必要的包
+    if ! "$PY_CMD" -c "import vllm" 2>/dev/null; then
+        echo -e "${RED}❌ 错误: vllm包未安装，请先安装必要的依赖 (例如: $PY_CMD -m pip install vllm)${NC}"
         return 1
     fi
-    
+
     return 0
 }
 
@@ -283,13 +278,13 @@ start_server() {
     export CUDA_VISIBLE_DEVICES=$CUDA_IDX
 
     # 启动服务前，删除旧日志文件
-    if [ -f "/home/models/llm_service.log" ]; then
-        rm -f /home/models/llm_service.log
+    if [ -f "$LOG_FILE" ]; then
+        rm -f "$LOG_FILE"
     fi
 
     
     echo -e "${YELLOW}⏳ 正在启动服务...${NC}"
-    echo "🤖 使用Python: $PYTHON_PATH"
+    echo "🤖 使用Python: $PY_CMD"
     echo "📂 模型名称: $MODEL_NAME"
     echo "📁 模型路径: $SELECTED_MODEL"
     echo "🔌 服务端口: $PORT"
@@ -298,8 +293,29 @@ start_server() {
     # 启动服务  # tool-call-parser 注意必须使用hermes，兼容Openai模式的tool_calls
     # 为基础模型添加简单的chat template
     if [[ "$MODEL_NAME" == *"pythia"* ]]; then
-        CHAT_TEMPLATE="{% for message in messages %}{{ message['content'] }}{% if not loop.last %}\n{% endif %}{% endfor %}"
-        EXTRA_ARGS="--chat-template \"$CHAT_TEMPLATE\""
+        EXTRA_ARGS=
+    else
+    # --dtype \"$DTYPE\" \
+    # --block-size 16 \
+    # --max-model-len $MAX_MODEL_LEN \
+    # --enable-reasoning \
+    # --reasoning-parser deepseek_r1
+    # --chat-template \"$CHAT_TEMPLATE\" CHAT_TEMPLATE="{% for message in messages %}{{ message['content'] }}{% if not loop.last %}\n{% endif %}{% endfor %}"
+        EXTRA_ARGS=""
+    fi
+
+    # 针对 Qwen3 A3B FP8（MoE + FP8）模型的兼容参数：
+    # - 显式指定 fp8 量化，避免自动检测路径差异
+    # - 启用 trust-remote-code，使用模型仓库自定义打包/映射（若可用）
+    # - 关闭 chunked prefill（该功能在部分超长序列/量化组合上可能不稳定）
+    # - enforce-eager，规避部分图捕获/权重装载的边缘问题
+    if [[ "$MODEL_NAME" == *"Qwen3"* && "$MODEL_NAME" == *"A3B"* && "$MODEL_NAME" == *"FP8"* ]]; then  
+        # 针对 MoE + FP8：部分版本在 V1 引擎上更稳定
+        export VLLM_USE_V1=1
+        # 关闭 FlashInfer 采样，避免触发 nvcc 的 JIT 编译
+        export VLLM_USE_FLASHINFER=0
+        # 使用正确的布尔开关形式禁用 chunked prefill
+        EXTRA_ARGS+=" --quantization fp8 --trust-remote-code --no-enable-chunked-prefill --enforce-eager"
     else
         EXTRA_ARGS=""
     fi
@@ -327,23 +343,24 @@ start_server() {
             GPU_MEMORY_UTIL="0.6"  # 未知模型使用60%显存
             MAX_MODEL_LEN="40960"
         fi
+        if [[ "$MODEL_NAME" == *"Int4"* ]]; then
+            GPU_MEMORY_UTIL="0.6"  # 小模型使用40%显存
+            MAX_MODEL_LEN="28448"
+        fi
         echo "🔧 显存配置: 根据模型大小自动设置 ${GPU_MEMORY_UTIL} (${MODEL_NAME})"
     fi
     
     echo "📏 最大序列长度: $MAX_MODEL_LEN"
     
     #NOTE  关于tool_calling的配置，参考https://vllm.hyper.ai/docs/features/tool_calling/
-    eval "$PYTHON_PATH -m vllm.entrypoints.openai.api_server \
+    eval "$PY_CMD -m vllm.entrypoints.openai.api_server \
         --model \"$SELECTED_MODEL\" \
         --served-model-name \"$MODEL_NAME\" \
         --port \"$PORT\" \
-        --dtype \"$DTYPE\" \
         --tensor-parallel-size 1 \
         --gpu-memory-utilization $GPU_MEMORY_UTIL \
-        --block-size 16 \
         --enable-auto-tool-choice \
         --tool-call-parser hermes \
-        --max-model-len $MAX_MODEL_LEN \
         $EXTRA_ARGS \
         > \"$LOG_FILE\" 2>&1 &"
     sleep 10

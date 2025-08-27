@@ -15,20 +15,12 @@ fi
 # 配置参数
 MODEL_ROOT="${MODEL_ROOT:-$(pwd)}"     # 模型根目录
 
-# 设置Python解释器路径
-if [ -z "$PYTHON_PATH" ]; then
-    PYTHON_PATH=$(which python3)
-    if [ -z "$PYTHON_PATH" ]; then
-        PYTHON_PATH=$(which python)
-    fi
-    if [ -z "$PYTHON_PATH" ]; then
-        echo -e "\033[0;31m❌ 错误: 未找到Python解释器\033[0m"
-        exit 1
-    fi
-fi
+# 使用当前激活的Python环境
+PYTHON_PATH="python"
+echo -e "\033[0;32m✅ 使用当前环境的Python解释器\033[0m"
 
-# 设置Hugging Face相关路径
-HF_CLI_PATH="$(dirname "$PYTHON_PATH")/huggingface-cli"
+# 使用当前环境的huggingface-cli
+HF_CLI_PATH="huggingface-cli"
 # HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 # HF_ENDPOINT="https://huggingface.co"
 HF_ENDPOINT="https://hf-mirror.com"
