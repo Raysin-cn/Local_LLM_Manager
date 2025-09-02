@@ -15,12 +15,43 @@ fi
 # 配置参数
 MODEL_ROOT="${MODEL_ROOT:-$(pwd)}"     # 模型根目录
 
+# 函数：检查Python解释器
+check_python() {
+    # 解析可用 Python 命令
+    if command -v python >/dev/null 2>&1; then
+        PY_CMD="python"
+    elif command -v python3 >/dev/null 2>&1; then
+        PY_CMD="python3"
+    else
+        echo -e "${RED}❌ 错误: 未找到可用的 Python 解释器，请安装 python3 并确保在 PATH 中${NC}"
+        return 1
+    fi
+
+    # 检查必要的包
+    if ! "$PY_CMD" -c "import huggingface_hub" 2>/dev/null; then
+        echo -e "${RED}❌ 错误: huggingface_hub包未安装，请先安装必要的依赖 (例如: $PY_CMD -m pip install huggingface_hub)${NC}"
+        return 1
+    fi
+
+    return 0
+}
+
 # 使用当前激活的Python环境
-PYTHON_PATH="python"
-echo -e "\033[0;32m✅ 使用当前环境的Python解释器\033[0m"
+if ! check_python; then
+    exit 1
+fi
+
+echo -e "\033[0;32m✅ 使用当前环境的Python解释器: $PY_CMD\033[0m"
 
 # 使用当前环境的huggingface-cli
-HF_CLI_PATH="huggingface-cli"
+# 优先使用 huggingface-cli 命令，如果不存在则使用 Python 模块方式
+if command -v huggingface-cli >/dev/null 2>&1; then
+    HF_CLI_PATH="huggingface-cli"
+    echo -e "\033[0;32m✅ 使用 huggingface-cli 命令\033[0m"
+else
+    HF_CLI_PATH="$PY_CMD -m huggingface_hub.commands.huggingface_cli"
+    echo -e "\033[0;32m✅ 使用 Python 模块方式: $HF_CLI_PATH\033[0m"
+fi
 # HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 # HF_ENDPOINT="https://huggingface.co"
 HF_ENDPOINT="https://hf-mirror.com"
@@ -70,14 +101,25 @@ check_network() {
 
 # 函数：检查环境
 check_env() {
-    if [ ! -x "$PYTHON_PATH" ]; then
-        echo -e "${RED}❌ 错误: Python解释器不存在或不可执行: $PYTHON_PATH${NC}"
+    # 使用 command -v 来检查 Python 命令是否可用，而不是 -x 测试
+    if ! command -v "$PY_CMD" >/dev/null 2>&1; then
+        echo -e "${RED}❌ 错误: Python解释器不存在或不可执行: $PY_CMD${NC}"
         return 1
     fi
     
-    if [ ! -x "$HF_CLI_PATH" ]; then
-        echo -e "${RED}❌ 错误: huggingface-cli不存在或不可执行: $HF_CLI_PATH${NC}"
-        return 1
+    # 检查 huggingface-cli 是否可用
+    if [[ "$HF_CLI_PATH" == *"python"* ]]; then
+        # 如果是 Python 模块方式，检查模块是否可用
+        if ! "$PY_CMD" -c "import huggingface_hub.commands.huggingface_cli" 2>/dev/null; then
+            echo -e "${RED}❌ 错误: huggingface_hub.commands.huggingface_cli模块不可用${NC}"
+            return 1
+        fi
+    else
+        # 如果是命令行方式，使用 command -v 检查命令是否可用
+        if ! command -v "$HF_CLI_PATH" >/dev/null 2>&1; then
+            echo -e "${RED}❌ 错误: huggingface-cli不存在或不可执行: $HF_CLI_PATH${NC}"
+            return 1
+        fi
     fi
     
     return 0
