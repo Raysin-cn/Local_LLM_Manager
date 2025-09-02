@@ -353,6 +353,9 @@ start_server() {
     echo "📏 最大序列长度: $MAX_MODEL_LEN"
     
     #NOTE  关于tool_calling的配置，参考https://vllm.hyper.ai/docs/features/tool_calling/
+    # 为确保日志文件对其他用户可写，临时设置 umask 为 000，再恢复
+    OLD_UMASK=$(umask)
+    umask 000
     eval "$PY_CMD -m vllm.entrypoints.openai.api_server \
         --model \"$SELECTED_MODEL\" \
         --served-model-name \"$MODEL_NAME\" \
@@ -363,6 +366,7 @@ start_server() {
         --tool-call-parser hermes \
         $EXTRA_ARGS \
         > \"$LOG_FILE\" 2>&1 &"
+    umask "$OLD_UMASK"
     sleep 10
     if lsof -i :$PORT > /dev/null; then
         echo -e "${GREEN}✅ 模型服务启动成功！${NC}"

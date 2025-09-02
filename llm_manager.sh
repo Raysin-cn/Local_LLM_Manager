@@ -16,19 +16,7 @@ fi
 SCRIPTS_DIR="$(dirname "$0")/scripts"  # 脚本目录
 MODEL_ROOT="${MODEL_ROOT:-$(pwd)}"     # 模型根目录
 
-# 设置Python解释器路径
-# if [ -z "$PYTHON_PATH" ]; then
-#     PYTHON_PATH=$(which python3)
-#     if [ -z "$PYTHON_PATH" ]; then
-#         PYTHON_PATH=$(which python)
-#     fi
-#     if [ -z "$PYTHON_PATH" ]; then
-#         echo -e "\033[0;31m❌ 错误: 未找到Python解释器\033[0m"
-#         exit 1
-#     fi
-# fi
-PYTHON_PATH="/home/models/venv/llm/bin/python"
-
+# Python解释器由运行环境决定（优先使用 python，其次 python3），不再硬编码
 # 颜色定义
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -37,11 +25,16 @@ NC='\033[0m' # No Color
 
 # 函数：检查环境
 check_env() {
-    if [ ! -x "$PYTHON_PATH" ]; then
-        echo -e "${RED}❌ 错误: Python解释器不存在或不可执行: $PYTHON_PATH${NC}"
+    # 解析Python解释器
+    if command -v python >/dev/null 2>&1; then
+        PY_CMD="python"
+    elif command -v python3 >/dev/null 2>&1; then
+        PY_CMD="python3"
+    else
+        echo -e "${RED}❌ 错误: 未找到可用的 Python 解释器，请安装 python3 并确保在 PATH 中${NC}"
         return 1
     fi
-    
+
     if [ ! -d "$SCRIPTS_DIR" ]; then
         echo -e "${RED}❌ 错误: 脚本目录不存在: $SCRIPTS_DIR${NC}"
         return 1
@@ -72,12 +65,19 @@ check_system_status() {
     
     # 检查Python环境
     echo "🔍 Python环境:"
-    if [ -x "$PYTHON_PATH" ]; then
-        echo -e "  ├─ ${GREEN}Python解释器: $PYTHON_PATH${NC}"
-        python_version=$("$PYTHON_PATH" --version 2>&1)
+    if command -v python >/dev/null 2>&1; then
+        PY_CMD="python"
+    elif command -v python3 >/dev/null 2>&1; then
+        PY_CMD="python3"
+    else
+        PY_CMD=""
+    fi
+    if [ -n "$PY_CMD" ]; then
+        echo -e "  ├─ ${GREEN}Python解释器: $(command -v "$PY_CMD")${NC}"
+        python_version=$("$PY_CMD" --version 2>&1)
         echo "  └─ 版本: $python_version"
     else
-        echo -e "  └─ ${RED}Python解释器不存在或不可执行${NC}"
+        echo -e "  └─ ${RED}未找到可用的 Python 解释器${NC}"
     fi
     
     # 检查模型目录
@@ -145,7 +145,7 @@ while true; do
             if [ -f "$SCRIPTS_DIR/model_server.sh" ]; then
                 bash "$SCRIPTS_DIR/model_server.sh"
             else
-                echo -e "${RED}ESTABLISHED 错误: 服务管理脚本不存在${NC}"
+                echo -e "${RED}❌ 错误: 服务管理脚本不存在${NC}"
             fi
             ;;
         3)
