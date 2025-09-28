@@ -34,7 +34,38 @@ LOG_FILE="$(cd "$(dirname "$LOG_FILE")" && pwd)/$(basename "$LOG_FILE")"
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
 NC='\033[0m' # No Color
+
+# 函数：检测端口是否被占用（使用ss命令，高效可靠）
+check_port_in_use() {
+    local port=$1
+    local silent=${2:-false}
+    
+    # 使用 ss 命令检测端口占用（现代系统推荐，通常不需要特殊权限）
+    if ss -tuln 2>/dev/null | grep -q ":$port "; then
+        [ "$silent" = false ] && echo -e "${YELLOW}检测到端口 $port 被占用${NC}"
+        return 0
+    fi
+    
+    # 端口未被占用
+    return 1
+}
+
+# 函数：获取占用指定端口的进程ID（使用ss命令，高效可靠）
+get_port_pid() {
+    local port=$1
+    
+    # 使用 ss 命令获取进程ID
+    local pid=$(ss -tulnp 2>/dev/null | grep ":$port " | grep -o 'pid=[0-9]*' | head -1 | cut -d'=' -f2)
+    if [ -n "$pid" ]; then
+        echo "$pid"
+        return 0
+    fi
+    
+    return 1
+}
 
 # 函数：显示菜单
 show_menu() {
@@ -244,15 +275,34 @@ gpu_config() {
 
 # 函数：启动服务
 start_server() {
-    if lsof -i :$PORT > /dev/null; then
-        echo -e "${RED}❌ 错误: 端口 $PORT 已被占用${NC}"
-        return 1
-    fi
-    
     # 检查Python环境
     if ! check_python; then
         return 1
     fi
+
+    # 判断端口占用，如果占用则提示用户检查服务运行情况，调用 nvitop，并中断启动
+    if check_port_in_use $PORT; then
+        echo -e "${RED}❌ 错误: 端口 $PORT 已被占用${NC}"
+        echo -e "${YELLOW}请检查当前是否已有模型服务在运行。${NC}"
+        echo -e "${CYAN}你可以使用以下命令查看端口占用进程:${NC}"
+        echo -e "${GREEN}ss -tulnp | grep :$PORT${NC}"
+        echo -e "${CYAN}或使用以下命令查看GPU进程情况:${NC}"
+        echo -e "${GREEN}nvitop${NC}"
+        if command -v nvitop >/dev/null 2>&1; then
+            echo -e "\n"
+        else
+            echo -e "${YELLOW}但是未检测到 nvitop，请先安装（pip install nvitop）${NC}"
+        fi
+        # if command -v nvitop >/dev/null 2>&1; then
+        #     nvitop
+        # else
+        #     echo -e "${YELLOW}未检测到 nvitop，请先安装（pip install nvitop）${NC}"
+        # fi
+        echo -e "${YELLOW}按回车键返回上一级菜单...${NC}"
+        read -r
+        return 1
+    fi
+    
     
     # 获取选择的模型路径
     list_models
@@ -276,6 +326,24 @@ start_server() {
     fi
     
     export CUDA_VISIBLE_DEVICES=$CUDA_IDX
+
+    # 判断端口占用，如果占用则提示用户检查服务运行情况，调用 nvitop，并中断启动
+    if check_port_in_use $PORT; then
+        echo -e "${RED}❌ 错误: 端口 $PORT 已被占用${NC}"
+        echo -e "${YELLOW}请检查当前是否已有模型服务在运行。${NC}"
+        echo -e "${CYAN}你可以使用以下命令查看端口占用进程:${NC}"
+        echo -e "${GREEN}ss -tulnp | grep :$PORT${NC}"
+        echo -e "${CYAN}或使用 nvitop 检查显卡进程:${NC}"
+        if command -v nvitop >/dev/null 2>&1; then
+            nvitop
+        else
+            echo -e "${YELLOW}未检测到 nvitop，请先安装（pip install nvitop）${NC}"
+        fi
+        echo -e "${YELLOW}按回车键返回上一级菜单...${NC}"
+        read -r
+        return 1
+    fi
+
 
     # 启动服务前，删除旧日志文件
     if [ -f "$LOG_FILE" ]; then
@@ -368,7 +436,7 @@ start_server() {
         > \"$LOG_FILE\" 2>&1 &"
     umask "$OLD_UMASK"
     sleep 10
-    if lsof -i :$PORT > /dev/null; then
+    if check_port_in_use $PORT true; then
         echo -e "${GREEN}✅ 模型服务启动成功！${NC}"
         echo "🤖 模型名称: $MODEL_NAME"
         echo "🌐 服务地址: http://localhost:$PORT"
@@ -376,12 +444,13 @@ start_server() {
         echo "🔑 API Key: 任意字符串"
     else
         echo -e "${YELLOW}⚠️ 启动时间过长 或 服务启动失败，请检查日志文件: $LOG_FILE${NC}"
+        echo -e "${RED}⚠️ 注意一定要通过日志来判断服务是否正常启动，使用Ctrl+左键点击以跳转打开日志文件：$LOG_FILE${NC}"
     fi
 }
 
 # 函数：停止服务
 stop_server() {
-    local PID=$(lsof -t -i:$PORT)
+    local PID=$(get_port_pid $PORT)
     
     if [ -z "$PID" ]; then
         echo -e "${YELLOW}⚠️ 未发现运行中的服务${NC}"
@@ -399,7 +468,7 @@ stop_server() {
         sleep 1
     fi
     
-    if ! lsof -i :$PORT > /dev/null; then
+    if ! check_port_in_use $PORT true; then
         echo -e "${GREEN}✅ 服务已成功停止${NC}"
     else
         echo -e "${RED}❌ 服务停止失败${NC}"
@@ -412,7 +481,7 @@ check_status() {
     echo "📊 服务状态检查"
     echo "============================================="
     
-    local PID=$(lsof -t -i:$PORT)
+    local PID=$(get_port_pid $PORT)
     if [ -n "$PID" ]; then
         # 从日志文件中提取模型信息
         local model_path
@@ -487,7 +556,8 @@ check_status() {
             echo -e "  └─ ${YELLOW}服务不可访问${NC}"
         fi
     else
-        echo -e "${YELLOW}⚠️ 服务未运行${NC}"
+        echo -e "${YELLOW}⚠️ 服务未运行 或 无权限查看服务状态！！${NC}"
+        echo -e "${YELLOW}请使用nvitop或nvidia-smi查看GPU占用情况，检查是否有其他用户启动的服务在运行${NC}"
         # 尝试从日志文件中获取上次运行的模型
         if [ -f "$LOG_FILE" ]; then
             local last_model=$(grep -m 1 "model='" "$LOG_FILE" | sed "s/.*model='\([^']*\)'.*/\1/")
