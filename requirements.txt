@@ -1,0 +1,5 @@
+vllm
+huggingface-hub
+litellm[proxy]
+transformers
+torch

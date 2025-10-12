@@ -8,7 +8,9 @@ gpt*/
 Mob*/
 venv*/
 .venv*/
+chat*/
 
 llm_service.log
 .env
 temp
+.claude

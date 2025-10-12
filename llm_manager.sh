@@ -49,12 +49,16 @@ show_menu() {
     echo "============================================="
     echo "🤖 本地大语言模型综合管理系统"
     echo "============================================="
+    echo "当前引擎: ${ENGINE:-vllm}"
+    echo "============================================="
     echo "1. 模型下载管理"
-    echo "2. 模型服务管理"
-    echo "3. 系统状态检查"
+    echo "2. 模型服务管理 (vLLM)"
+    echo "3. 代理服务管理 (LiteLLM)"
+    echo "4. 系统状态检查"
+    echo "5. 切换引擎"
     echo "0. 退出"
     echo "============================================="
-    echo -n "请选择操作 [0-3]: "
+    echo -n "请选择操作 [0-5]: "
 }
 
 # 函数：检查系统状态
@@ -99,11 +103,17 @@ check_system_status() {
     else
         echo -e "  ├─ ${RED}模型下载脚本: 不可用${NC}"
     fi
-    
+
     if [ -f "$SCRIPTS_DIR/model_server.sh" ]; then
-        echo -e "  └─ ${GREEN}服务管理脚本: 可用${NC}"
+        echo -e "  ├─ ${GREEN}vLLM服务脚本: 可用${NC}"
     else
-        echo -e "  └─ ${RED}服务管理脚本: 不可用${NC}"
+        echo -e "  ├─ ${RED}vLLM服务脚本: 不可用${NC}"
+    fi
+
+    if [ -f "$SCRIPTS_DIR/litellm_server.sh" ]; then
+        echo -e "  └─ ${GREEN}LiteLLM服务脚本: 可用${NC}"
+    else
+        echo -e "  └─ ${RED}LiteLLM服务脚本: 不可用${NC}"
     fi
     
     # 检查GPU状态
@@ -128,6 +138,49 @@ check_system_status() {
     fi
 }
 
+# 函数：切换引擎
+switch_engine() {
+    echo "============================================="
+    echo "🔄 引擎切换"
+    echo "============================================="
+    echo "当前引擎: ${ENGINE:-vllm}"
+    echo ""
+    echo "可用引擎:"
+    echo "1. vLLM (高性能推理引擎)"
+    echo "2. LiteLLM (统一代理服务)"
+    echo "============================================="
+    echo -n "请选择要切换的引擎 [1-2]: "
+
+    read -r engine_choice
+
+    case $engine_choice in
+        1)
+            if grep -q "^ENGINE=" .env 2>/dev/null; then
+                sed -i 's/^ENGINE=.*/ENGINE="vllm"/' .env
+            else
+                echo 'ENGINE="vllm"' >> .env
+            fi
+            echo -e "${GREEN}✅ 已切换到 vLLM 引擎${NC}"
+            ;;
+        2)
+            if grep -q "^ENGINE=" .env 2>/dev/null; then
+                sed -i 's/^ENGINE=.*/ENGINE="litellm"/' .env
+            else
+                echo 'ENGINE="litellm"' >> .env
+            fi
+            echo -e "${GREEN}✅ 已切换到 LiteLLM 引擎${NC}"
+            ;;
+        *)
+            echo -e "${RED}❌ 无效的选项${NC}"
+            ;;
+    esac
+
+    # 重新加载环境变量
+    if [ -f .env ]; then
+        source .env
+    fi
+}
+
 # 主循环
 while true; do
     show_menu
@@ -145,11 +198,21 @@ while true; do
             if [ -f "$SCRIPTS_DIR/model_server.sh" ]; then
                 bash "$SCRIPTS_DIR/model_server.sh"
             else
-                echo -e "${RED}❌ 错误: 服务管理脚本不存在${NC}"
+                echo -e "${RED}❌ 错误: vLLM服务管理脚本不存在${NC}"
             fi
             ;;
         3)
+            if [ -f "$SCRIPTS_DIR/litellm_server.sh" ]; then
+                bash "$SCRIPTS_DIR/litellm_server.sh"
+            else
+                echo -e "${RED}❌ 错误: LiteLLM服务管理脚本不存在${NC}"
+            fi
+            ;;
+        4)
             check_system_status
+            ;;
+        5)
+            switch_engine
             ;;
         0)
             echo "👋 再见！"

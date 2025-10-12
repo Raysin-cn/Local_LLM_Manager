@@ -1,0 +1,41 @@
+model_list:
+  - model_name: local-model
+    litellm_params:
+      model: huggingface/microsoft/DialoGPT-medium
+      api_base: http://localhost:8000
+      api_key: sk-1234
+
+  # 示例：本地vLLM模型配置
+  - model_name: vllm-local
+    litellm_params:
+      model: hosted_vllm/local-model
+      api_base: http://localhost:12345/v1
+      api_key: dummy-key
+
+  # 示例：Hugging Face模型配置
+  - model_name: hf-model
+    litellm_params:
+      model: huggingface/microsoft/DialoGPT-medium
+      api_key: your-hf-token
+
+# 代理服务器配置
+litellm_settings:
+  # 日志级别
+  set_verbose: false
+
+  # 可选：设置最大请求并发数
+  max_parallel_requests: 100
+
+  # 可选：启用成本追踪
+  success_callback: ["langfuse"]
+
+  # 可选：设置默认模型
+  default_model: "local-model"
+
+# 可选：路由配置
+router_settings:
+  routing_strategy: simple-shuffle
+
+# 可选：认证配置
+general_settings:
+  master_key: sk-1234  # 可选的主密钥
