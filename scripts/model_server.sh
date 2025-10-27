@@ -22,6 +22,7 @@ LOG_FILE="${LOG_FILE:-$MODEL_ROOT/llm_server.log}" # 日志文件
 SELECTED_MODEL=""                      # 存储选择的模型路径
 MANUAL_CUDA_IDX=""                     # 手动指定的CUDA索引
 CUSTOM_GPU_MEMORY_UTIL=""              # 自定义GPU显存使用率
+LOW_MEMORY_MODE="false"                # 低利用率模式（启用后使用自动调整参数）
 
 # 转换为绝对路径
 MODEL_ROOT="$(cd "$(dirname "$MODEL_ROOT")" && pwd)/$(basename "$MODEL_ROOT")"
@@ -195,7 +196,13 @@ gpu_config() {
         if [ -n "$CUSTOM_GPU_MEMORY_UTIL" ]; then
             echo -e "显存使用率: ${GREEN}自定义 ${CUSTOM_GPU_MEMORY_UTIL}${NC}"
         else
-            echo -e "显存使用率: ${YELLOW}自动 (根据模型大小)${NC}"
+            echo -e "显存使用率: ${YELLOW}默认 (90%)${NC}"
+        fi
+        
+        if [ "$LOW_MEMORY_MODE" = "true" ]; then
+            echo -e "低利用率模式: ${GREEN}启用 (根据模型大小自动调整)${NC}"
+        else
+            echo -e "低利用率模式: ${YELLOW}禁用${NC}"
         fi
         
         echo ""
@@ -204,9 +211,10 @@ gpu_config() {
         echo "3. 切换为自动选择GPU"
         echo "4. 设置自定义显存使用率"
         echo "5. 切换为自动显存管理"
+        echo "6. 切换低利用率模式"
         echo "0. 返回上一级"
         echo "============================================="
-        echo -n "请选择操作 [0-5]: "
+        echo -n "请选择操作 [0-6]: "
         
         read -r gpu_opt
         echo ""
@@ -253,7 +261,16 @@ gpu_config() {
                 ;;
             5)
                 CUSTOM_GPU_MEMORY_UTIL=""
-                echo -e "${GREEN}✅ 已切换为自动显存管理 (根据模型大小自动调整)${NC}"
+                echo -e "${GREEN}✅ 已切换为自动显存管理 (使用默认90%)${NC}"
+                ;;
+            6)
+                if [ "$LOW_MEMORY_MODE" = "true" ]; then
+                    LOW_MEMORY_MODE="false"
+                    echo -e "${GREEN}✅ 已禁用低利用率模式 (使用默认90%)${NC}"
+                else
+                    LOW_MEMORY_MODE="true"
+                    echo -e "${GREEN}✅ 已启用低利用率模式 (根据模型大小自动调整)${NC}"
+                fi
                 ;;
             0)
                 break
@@ -371,33 +388,17 @@ start_server() {
     # --chat-template \"$CHAT_TEMPLATE\" CHAT_TEMPLATE="{% for message in messages %}{{ message['content'] }}{% if not loop.last %}\n{% endif %}{% endfor %}"
         EXTRA_ARGS=""
     fi
-
-    # 针对 Qwen3 A3B FP8（MoE + FP8）模型的兼容参数：
-    # - 显式指定 fp8 量化，避免自动检测路径差异
-    # - 启用 trust-remote-code，使用模型仓库自定义打包/映射（若可用）
-    # - 关闭 chunked prefill（该功能在部分超长序列/量化组合上可能不稳定）
-    # - enforce-eager，规避部分图捕获/权重装载的边缘问题
-    if [[ "$MODEL_NAME" == *"Qwen3"* && "$MODEL_NAME" == *"A3B"* && "$MODEL_NAME" == *"FP8"* ]]; then  
-        # 针对 MoE + FP8：部分版本在 V1 引擎上更稳定
-        export VLLM_USE_V1=1
-        # 关闭 FlashInfer 采样，避免触发 nvcc 的 JIT 编译
-        export VLLM_USE_FLASHINFER=0
-        # 使用正确的布尔开关形式禁用 chunked prefill
-        EXTRA_ARGS+=" --quantization fp8 --trust-remote-code --no-enable-chunked-prefill --enforce-eager"
-    else
-        EXTRA_ARGS=""
-    fi
     
     # 设置显存参数
     local GPU_MEMORY_UTIL
     local MAX_MODEL_LEN="40960"   # 默认最大序列长度
     
-    # 优先使用自定义显存使用率，否则根据模型大小自动调整
+    # 显存使用率优先级: 自定义 > 低利用率模式 > 默认90%
     if [ -n "$CUSTOM_GPU_MEMORY_UTIL" ]; then
         GPU_MEMORY_UTIL="$CUSTOM_GPU_MEMORY_UTIL"
         echo "🔧 显存配置: 使用自定义显存使用率 ${GPU_MEMORY_UTIL} (${CUSTOM_GPU_MEMORY_UTIL})"
-    else
-        # 根据模型名称调整参数
+    elif [ "$LOW_MEMORY_MODE" = "true" ]; then
+        # 低利用率模式：根据模型名称调整参数
         if [[ "$MODEL_NAME" == *"1.7B"* || "$MODEL_NAME" == *"1.8B"* ]]; then
             GPU_MEMORY_UTIL="0.4"  # 小模型使用40%显存
             MAX_MODEL_LEN="40960"
@@ -412,10 +413,14 @@ start_server() {
             MAX_MODEL_LEN="40960"
         fi
         if [[ "$MODEL_NAME" == *"Int4"* ]]; then
-            GPU_MEMORY_UTIL="0.6"  # 小模型使用40%显存
+            GPU_MEMORY_UTIL="0.6"  # Int4量化模型使用60%显存
             MAX_MODEL_LEN="28448"
         fi
-        echo "🔧 显存配置: 根据模型大小自动设置 ${GPU_MEMORY_UTIL} (${MODEL_NAME})"
+        echo "🔧 显存配置: 低利用率模式 - 根据模型大小自动设置 ${GPU_MEMORY_UTIL} (${MODEL_NAME})"
+    else
+        # 默认使用90%显存利用率
+        GPU_MEMORY_UTIL="0.9"
+        echo "🔧 显存配置: 使用默认高效模式 ${GPU_MEMORY_UTIL} (90%)"
     fi
     
     echo "📏 最大序列长度: $MAX_MODEL_LEN"
