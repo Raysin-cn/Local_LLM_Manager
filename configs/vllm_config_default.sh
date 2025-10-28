@@ -15,9 +15,16 @@ CONFIG_MODEL_DTYPE="float16"              # float16, float32, bfloat16, int8, in
 CONFIG_MODEL_MAX_MODEL_LEN=40960
 
 # ============ GPU并行配置 ============
-CONFIG_PARALLEL_TENSOR_PARALLEL_SIZE=2    # 张量并行大小（1, 2, 4, 8...）
-CONFIG_PARALLEL_PIPELINE_PARALLEL_SIZE=2  # 管道并行大小（1, 2, 4...）
-CONFIG_PARALLEL_GPU_MEMORY_UTILIZATION=0.9
+CONFIG_PARALLEL_TENSOR_PARALLEL_SIZE=1    # 张量并行大小（1, 2, 4, 8...）
+CONFIG_PARALLEL_PIPELINE_PARALLEL_SIZE=1  # 管道并行大小（1, 2, 4...）
+CONFIG_PARALLEL_GPU_MEMORY_UTILIZATION=0.95
+CONFIG_PARALLEL_DIST_BACKEND="nccl"       # 分布式后端（nccl, gloo）
+CONFIG_PARALLEL_ENABLE_MULTI_GPU=false    # 是否启用多GPU推理模式
+
+# ============ GPU设备配置 ============
+CONFIG_GPU_AUTO_SELECT=true               # 自动选择最空闲的GPU
+CONFIG_GPU_MANUAL_IDX=""                  # 手动指定GPU索引（留空表示自动）
+CONFIG_GPU_INDICES=""                     # 多GPU列表（例如: 0,1,2,3，留空表示自动）
 
 # ============ GPU内存优化配置 ============
 CONFIG_MEMORY_LOW_MEMORY_MODE=false       # 启用低显存模式
