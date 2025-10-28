@@ -24,6 +24,14 @@ MANUAL_CUDA_IDX=""                     # 手动指定的CUDA索引
 CUSTOM_GPU_MEMORY_UTIL=""              # 自定义GPU显存使用率
 LOW_MEMORY_MODE="false"                # 低利用率模式（启用后使用自动调整参数）
 
+# ====== 分布式部署与推理配置 ======
+TENSOR_PARALLEL_SIZE="${TENSOR_PARALLEL_SIZE:-1}"  # 张量并行大小
+PIPELINE_PARALLEL_SIZE="${PIPELINE_PARALLEL_SIZE:-1}"  # 管道并行大小
+GPU_INDICES="${GPU_INDICES:-}"         # 指定的GPU列表 (如: 0,1,2,3)
+DIST_BACKEND="${DIST_BACKEND:-nccl}"   # 分布式后端 (nccl, gloo)
+ENABLE_MULTI_GPU_INFERENCE="false"     # 是否启用多GPU推理模式
+VLLM_DISTRIBUTED_MODE="${VLLM_DISTRIBUTED_MODE:-false}"  # vLLM分布式模式
+
 # 转换为绝对路径
 MODEL_ROOT="$(cd "$(dirname "$MODEL_ROOT")" && pwd)/$(basename "$MODEL_ROOT")"
 LOG_FILE="$(cd "$(dirname "$LOG_FILE")" && pwd)/$(basename "$LOG_FILE")"
@@ -206,15 +214,27 @@ gpu_config() {
         fi
         
         echo ""
+        echo "📦 分布式推理配置:"
+        echo -e "  张量并行大小: ${CYAN}$TENSOR_PARALLEL_SIZE${NC}"
+        echo -e "  管道并行大小: ${CYAN}$PIPELINE_PARALLEL_SIZE${NC}"
+        if [ -n "$GPU_INDICES" ]; then
+            echo -e "  GPU列表: ${GREEN}$GPU_INDICES${NC}"
+        else
+            echo -e "  GPU列表: ${YELLOW}自动 (单GPU)${NC}"
+        fi
+        echo -e "  多GPU推理模式: $([ "$ENABLE_MULTI_GPU_INFERENCE" = "true" ] && echo "${GREEN}启用${NC}" || echo "${YELLOW}禁用${NC}")"
+        
+        echo ""
         echo "1. 查看GPU状态"
         echo "2. 设置手动指定GPU"
         echo "3. 切换为自动选择GPU"
         echo "4. 设置自定义显存使用率"
         echo "5. 切换为自动显存管理"
         echo "6. 切换低利用率模式"
+        echo "7. 配置分布式推理 (张量并行/多GPU)"
         echo "0. 返回上一级"
         echo "============================================="
-        echo -n "请选择操作 [0-6]: "
+        echo -n "请选择操作 [0-7]: "
         
         read -r gpu_opt
         echo ""
@@ -270,6 +290,41 @@ gpu_config() {
                 else
                     LOW_MEMORY_MODE="true"
                     echo -e "${GREEN}✅ 已启用低利用率模式 (根据模型大小自动调整)${NC}"
+                fi
+                ;;
+            7)
+                echo -n "请输入张量并行大小 (例如: 1, 2, 4): "
+                read -r tensor_size
+                if [[ "$tensor_size" =~ ^[1-9][0-9]*$ ]]; then
+                    TENSOR_PARALLEL_SIZE="$tensor_size"
+                    echo -e "${GREEN}✅ 已设置张量并行大小为 $tensor_size${NC}"
+                else
+                    echo -e "${RED}❌ 错误: 请输入有效的张量并行大小 (例如: 1, 2, 4)${NC}"
+                fi
+                echo -n "请输入管道并行大小 (例如: 1, 2, 4): "
+                read -r pipeline_size
+                if [[ "$pipeline_size" =~ ^[1-9][0-9]*$ ]]; then
+                    PIPELINE_PARALLEL_SIZE="$pipeline_size"
+                    echo -e "${GREEN}✅ 已设置管道并行大小为 $pipeline_size${NC}"
+                else
+                    echo -e "${RED}❌ 错误: 请输入有效的管道并行大小 (例如: 1, 2, 4)${NC}"
+                fi
+                echo -n "请输入指定的GPU列表 (例如: 0,1,2,3): "
+                read -r gpu_indices
+                if [[ "$gpu_indices" =~ ^[0-9,]+$ ]]; then
+                    GPU_INDICES="$gpu_indices"
+                    echo -e "${GREEN}✅ 已设置GPU列表为 $gpu_indices${NC}"
+                else
+                    echo -e "${RED}❌ 错误: 请输入有效的GPU列表 (例如: 0,1,2,3)${NC}"
+                fi
+                echo -n "是否启用多GPU推理模式 (y/n): "
+                read -r multi_gpu_yn
+                if [[ "$multi_gpu_yn" =~ ^[Yy]$ ]]; then
+                    ENABLE_MULTI_GPU_INFERENCE="true"
+                    echo -e "${GREEN}✅ 已启用多GPU推理模式${NC}"
+                else
+                    ENABLE_MULTI_GPU_INFERENCE="false"
+                    echo -e "${GREEN}✅ 已禁用多GPU推理模式${NC}"
                 fi
                 ;;
             0)
@@ -425,6 +480,23 @@ start_server() {
     
     echo "📏 最大序列长度: $MAX_MODEL_LEN"
     
+    # 设置分布式推理配置
+    if [ "$ENABLE_MULTI_GPU_INFERENCE" = "true" ] && [ -n "$GPU_INDICES" ]; then
+        export CUDA_VISIBLE_DEVICES="$GPU_INDICES"
+        echo ""
+        echo "📦 分布式推理配置:"
+        echo "  ✅ 多GPU推理模式: 已启用"
+        echo "  📊 张量并行大小: $TENSOR_PARALLEL_SIZE"
+        echo "  📊 管道并行大小: $PIPELINE_PARALLEL_SIZE"
+        echo "  🎮 使用GPU列表: $GPU_INDICES"
+    else
+        export CUDA_VISIBLE_DEVICES=$CUDA_IDX
+        echo ""
+        echo "📦 推理配置:"
+        echo "  ✅ 单GPU推理模式"
+        echo "  🎮 使用GPU: $CUDA_IDX"
+    fi
+    
     #NOTE  关于tool_calling的配置，参考https://vllm.hyper.ai/docs/features/tool_calling/
     # 为确保日志文件对其他用户可写，临时设置 umask 为 000，再恢复
     OLD_UMASK=$(umask)
@@ -433,7 +505,8 @@ start_server() {
         --model \"$SELECTED_MODEL\" \
         --served-model-name \"$MODEL_NAME\" \
         --port \"$PORT\" \
-        --tensor-parallel-size 1 \
+        --tensor-parallel-size $TENSOR_PARALLEL_SIZE \
+        --pipeline-parallel-size $PIPELINE_PARALLEL_SIZE \
         --gpu-memory-utilization $GPU_MEMORY_UTIL \
         --enable-auto-tool-choice \
         --tool-call-parser hermes \

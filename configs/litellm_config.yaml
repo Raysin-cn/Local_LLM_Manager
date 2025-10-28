@@ -39,3 +39,46 @@ router_settings:
 # 可选：认证配置
 general_settings:
   master_key: sk-1234  # 可选的主密钥
+
+# ========================================
+# 分布式推理配置说明 (Distributed Inference)
+# ========================================
+#
+# 通过环境变量配置多GPU分布式推理:
+#
+# 1. 张量并行 (Tensor Parallel) - 模型跨多GPU并行
+#    export TENSOR_PARALLEL_SIZE=4
+#    - 将模型层分割到多个GPU上
+#    - 适用于超大模型（>100B参数）
+#    - 每个GPU需要足够显存
+#
+# 2. 管道并行 (Pipeline Parallel) - 模型分层在多GPU上
+#    export PIPELINE_PARALLEL_SIZE=2
+#    - 不同层级分配到不同GPU
+#    - 减少单个GPU显存压力
+#    - 可与张量并行组合使用
+#
+# 3. 多GPU列表 (GPU Selection)
+#    export GPU_INDICES="0,1,2,3"
+#    - 指定要使用的GPU编号
+#    - 留出资源给其他进程
+#
+# 4. 启用多GPU推理模式
+#    export ENABLE_MULTI_GPU_INFERENCE=true
+#
+# 使用示例:
+# --------
+# 示例1: 4卡张量并行 (适合大模型)
+#   export TENSOR_PARALLEL_SIZE=4
+#   export GPU_INDICES="0,1,2,3"
+#   export ENABLE_MULTI_GPU_INFERENCE=true
+#
+# 示例2: 2卡张量并行 + 2卡管道并行 (适合超大模型)
+#   export TENSOR_PARALLEL_SIZE=2
+#   export PIPELINE_PARALLEL_SIZE=2
+#   export GPU_INDICES="0,1,2,3"
+#   export ENABLE_MULTI_GPU_INFERENCE=true
+#
+# 示例3: 单GPU推理 (保持向后兼容)
+#   export TENSOR_PARALLEL_SIZE=1
+#   export ENABLE_MULTI_GPU_INFERENCE=false
