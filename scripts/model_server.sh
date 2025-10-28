@@ -431,22 +431,19 @@ start_server() {
     echo "🎯 模型精度: $DTYPE"
     
     # 启动服务  # tool-call-parser 注意必须使用hermes，兼容Openai模式的tool_calls
-    # 为基础模型添加简单的chat template
-    if [[ "$MODEL_NAME" == *"pythia"* ]]; then
-        EXTRA_ARGS=
-    else
+    EXTRA_ARGS=""
     # --dtype \"$DTYPE\" \
     # --block-size 16 \
     # --max-model-len $MAX_MODEL_LEN \
     # --enable-reasoning \
     # --reasoning-parser deepseek_r1
     # --chat-template \"$CHAT_TEMPLATE\" CHAT_TEMPLATE="{% for message in messages %}{{ message['content'] }}{% if not loop.last %}\n{% endif %}{% endfor %}"
-        EXTRA_ARGS=""
-    fi
+
+
     
     # 设置显存参数
     local GPU_MEMORY_UTIL
-    local MAX_MODEL_LEN="40960"   # 默认最大序列长度
+    local MAX_MODEL_LEN="23056"   # 默认最大序列长度
     
     # 显存使用率优先级: 自定义 > 低利用率模式 > 默认90%
     if [ -n "$CUSTOM_GPU_MEMORY_UTIL" ]; then
@@ -467,17 +464,14 @@ start_server() {
             GPU_MEMORY_UTIL="0.6"  # 未知模型使用60%显存
             MAX_MODEL_LEN="40960"
         fi
-        if [[ "$MODEL_NAME" == *"Int4"* ]]; then
-            GPU_MEMORY_UTIL="0.6"  # Int4量化模型使用60%显存
-            MAX_MODEL_LEN="28448"
-        fi
         echo "🔧 显存配置: 低利用率模式 - 根据模型大小自动设置 ${GPU_MEMORY_UTIL} (${MODEL_NAME})"
     else
-        # 默认使用90%显存利用率
-        GPU_MEMORY_UTIL="0.9"
-        echo "🔧 显存配置: 使用默认高效模式 ${GPU_MEMORY_UTIL} (90%)"
+        # 默认使用95%显存利用率
+        GPU_MEMORY_UTIL="0.95"
+        echo "🔧 显存配置: 使用默认高效模式 ${GPU_MEMORY_UTIL} (95%)"
     fi
     
+    EXTRA_ARGS="$EXTRA_ARGS --max-model-len $MAX_MODEL_LEN"
     echo "📏 最大序列长度: $MAX_MODEL_LEN"
     
     # 设置分布式推理配置
