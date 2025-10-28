@@ -21,14 +21,26 @@ else
     exit 1
 fi
 
+# 🔧 新增：加载用户配置覆盖（如果存在）
+USER_CONFIG_FILE="$(dirname "$0")/../configs/vllm_config_user.sh"
+if [ -f "$USER_CONFIG_FILE" ]; then
+    source "$USER_CONFIG_FILE"
+fi
+
 # 设置vLLM引擎版本
 export VLLM_USE_V1=${CONFIG_VLLM_ENGINE_VERSION:-0}
 
 # ====== 初始化运行时变量（从配置或环境变量） ======
+# 🔧 修复：先清除旧的环境变量，确保配置文件的值被正确加载
+unset TENSOR_PARALLEL_SIZE PIPELINE_PARALLEL_SIZE GPU_MEMORY_UTIL DIST_BACKEND
+unset MANUAL_CUDA_IDX GPU_INDICES ENABLE_MULTI_GPU_INFERENCE AUTO_SELECT_GPU
+unset LOW_MEMORY_MODE CUSTOM_GPU_MEMORY_UTIL
+
 MODEL_ROOT="${MODEL_ROOT:-$CONFIG_MODEL_ROOT_DIR}"
 PORT="${PORT:-$CONFIG_SERVER_PORT}"
 DTYPE="${DTYPE:-$CONFIG_MODEL_DTYPE}"
 LOG_FILE="${LOG_FILE:-$MODEL_ROOT/$CONFIG_SERVER_LOG_FILE}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-$CONFIG_MODEL_MAX_MODEL_LEN}"
 SELECTED_MODEL=""
 
 # 并行化配置
@@ -47,6 +59,34 @@ AUTO_SELECT_GPU="${AUTO_SELECT_GPU:-$CONFIG_GPU_AUTO_SELECT}"
 LOW_MEMORY_MODE="${LOW_MEMORY_MODE:-$CONFIG_MEMORY_LOW_MEMORY_MODE}"
 CUSTOM_GPU_MEMORY_UTIL="${CUSTOM_GPU_MEMORY_UTIL:-$CONFIG_MEMORY_CUSTOM_GPU_MEMORY_UTIL}"
 
+# vLLM引擎配置
+VLLM_ENABLE_AUTO_TOOL_CHOICE="${VLLM_ENABLE_AUTO_TOOL_CHOICE:-$CONFIG_VLLM_ENABLE_AUTO_TOOL_CHOICE}"
+VLLM_TOOL_CALL_PARSER="${VLLM_TOOL_CALL_PARSER:-$CONFIG_VLLM_TOOL_CALL_PARSER}"
+BLOCK_SIZE="${BLOCK_SIZE:-$CONFIG_BLOCK_SIZE}"
+
+# 处理布尔值：将true/false转换为小写
+if [ "$VLLM_ENABLE_AUTO_TOOL_CHOICE" = "true" ] || [ "$VLLM_ENABLE_AUTO_TOOL_CHOICE" = "True" ]; then
+    VLLM_ENABLE_AUTO_TOOL_CHOICE_FLAG="--enable-auto-tool-choice"
+else
+    VLLM_ENABLE_AUTO_TOOL_CHOICE_FLAG=""
+fi
+
+# 低显存预设配置
+MEMORY_PRESET_SMALL_PATTERNS="${MEMORY_PRESET_SMALL_PATTERNS:-$CONFIG_MEMORY_PRESET_SMALL_PATTERNS}"
+MEMORY_PRESET_SMALL_GPU_UTIL="${MEMORY_PRESET_SMALL_GPU_UTIL:-$CONFIG_MEMORY_PRESET_SMALL_GPU_UTIL}"
+MEMORY_PRESET_SMALL_MAX_LEN="${MEMORY_PRESET_SMALL_MAX_LEN:-$CONFIG_MEMORY_PRESET_SMALL_MAX_LEN}"
+MEMORY_PRESET_MEDIUM_PATTERNS="${MEMORY_PRESET_MEDIUM_PATTERNS:-$CONFIG_MEMORY_PRESET_MEDIUM_PATTERNS}"
+MEMORY_PRESET_MEDIUM_GPU_UTIL="${MEMORY_PRESET_MEDIUM_GPU_UTIL:-$CONFIG_MEMORY_PRESET_MEDIUM_GPU_UTIL}"
+MEMORY_PRESET_MEDIUM_MAX_LEN="${MEMORY_PRESET_MEDIUM_MAX_LEN:-$CONFIG_MEMORY_PRESET_MEDIUM_MAX_LEN}"
+MEMORY_PRESET_LARGE_PATTERNS="${MEMORY_PRESET_LARGE_PATTERNS:-$CONFIG_MEMORY_PRESET_LARGE_PATTERNS}"
+MEMORY_PRESET_LARGE_GPU_UTIL="${MEMORY_PRESET_LARGE_GPU_UTIL:-$CONFIG_MEMORY_PRESET_LARGE_GPU_UTIL}"
+MEMORY_PRESET_LARGE_MAX_LEN="${MEMORY_PRESET_LARGE_MAX_LEN:-$CONFIG_MEMORY_PRESET_LARGE_MAX_LEN}"
+MEMORY_PRESET_QUANTIZED_PATTERNS="${MEMORY_PRESET_QUANTIZED_PATTERNS:-$CONFIG_MEMORY_PRESET_QUANTIZED_PATTERNS}"
+MEMORY_PRESET_QUANTIZED_GPU_UTIL="${MEMORY_PRESET_QUANTIZED_GPU_UTIL:-$CONFIG_MEMORY_PRESET_QUANTIZED_GPU_UTIL}"
+MEMORY_PRESET_QUANTIZED_MAX_LEN="${MEMORY_PRESET_QUANTIZED_MAX_LEN:-$CONFIG_MEMORY_PRESET_QUANTIZED_MAX_LEN}"
+MEMORY_PRESET_DEFAULT_GPU_UTIL="${MEMORY_PRESET_DEFAULT_GPU_UTIL:-$CONFIG_MEMORY_PRESET_DEFAULT_GPU_UTIL}"
+MEMORY_PRESET_DEFAULT_MAX_LEN="${MEMORY_PRESET_DEFAULT_MAX_LEN:-$CONFIG_MEMORY_PRESET_DEFAULT_MAX_LEN}"
+
 # 转换为绝对路径
 MODEL_ROOT="$(cd "$(dirname "$MODEL_ROOT")" && pwd)/$(basename "$MODEL_ROOT")"
 LOG_FILE="$(cd "$(dirname "$LOG_FILE")" && pwd)/$(basename "$LOG_FILE")"
@@ -57,16 +97,7 @@ LOG_FILE="$(cd "$(dirname "$LOG_FILE")" && pwd)/$(basename "$LOG_FILE")"
 # ====== 配置验证和修正 ======
 # 如果启用了多GPU模式但GPU列表为空，自动禁用多GPU模式
 if [ "$ENABLE_MULTI_GPU_INFERENCE" = "true" ] && [ -z "$GPU_INDICES" ]; then
-    echo -e "${YELLOW}⚠️ 警告: 多GPU模式已启用，但GPU列表为空，自动禁用多GPU模式${NC}"
     ENABLE_MULTI_GPU_INFERENCE="false"
-fi
-
-# 如果禁用了多GPU模式，清空GPU列表并重置并行参数
-if [ "$ENABLE_MULTI_GPU_INFERENCE" != "true" ]; then
-    GPU_INDICES=""
-    # 单GPU模式下，张量和管道并行度都应为1
-    TENSOR_PARALLEL_SIZE=1
-    PIPELINE_PARALLEL_SIZE=1
 fi
 
 # 颜色定义
@@ -197,6 +228,25 @@ get_best_cuda_idx() {
     echo $best_idx
 }
 
+# 🔧 新增函数：根据所需GPU数量自动选择最空闲的N个GPU
+get_best_n_gpus() {
+    local n=$1
+    local best_gpus=""
+    local count=0
+    
+    # 获取所有GPU及其空闲显存，按空闲显存排序（降序）
+    while read -r idx free; do
+        best_gpus="${best_gpus}${idx},"
+        ((count++))
+        if [ "$count" -eq "$n" ]; then
+            break
+        fi
+    done < <(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits | sort -t',' -k2 -nr)
+    
+    # 移除末尾逗号
+    echo "${best_gpus%,}"
+}
+
 # 函数：显示GPU信息
 show_gpu_info() {
     echo "============================================="
@@ -241,6 +291,49 @@ validate_gpu_list() {
     [[ "$1" =~ ^[0-9,]+$ ]]
 }
 
+# 🔧 新增：保存用户配置到文件
+save_user_config() {
+    local user_config_file="$(dirname "$0")/../configs/vllm_config_user.sh"
+    cat > "$user_config_file" << 'EOF'
+#!/bin/bash
+# ========================================
+# 用户自定义配置（通过菜单修改保存）
+# 此文件会覆盖 vllm_config_default.sh
+# ========================================
+EOF
+    
+    # 添加用户修改的配置
+    echo "CONFIG_PARALLEL_TENSOR_PARALLEL_SIZE=$TENSOR_PARALLEL_SIZE" >> "$user_config_file"
+    echo "CONFIG_PARALLEL_PIPELINE_PARALLEL_SIZE=$PIPELINE_PARALLEL_SIZE" >> "$user_config_file"
+    if [ -n "$GPU_INDICES" ]; then
+        echo "CONFIG_GPU_INDICES=\"$GPU_INDICES\"" >> "$user_config_file"
+    fi
+    if [ -n "$CUSTOM_GPU_MEMORY_UTIL" ]; then
+        echo "CONFIG_MEMORY_CUSTOM_GPU_MEMORY_UTIL=\"$CUSTOM_GPU_MEMORY_UTIL\"" >> "$user_config_file"
+    fi
+    if [ "$LOW_MEMORY_MODE" != "false" ]; then
+        echo "CONFIG_MEMORY_LOW_MEMORY_MODE=\"$LOW_MEMORY_MODE\"" >> "$user_config_file"
+    fi
+}
+
+# 🔧 新增：显示配置来源提示
+show_config_source() {
+    local user_config_file="$(dirname "$0")/../configs/vllm_config_user.sh"
+    echo ""
+    echo "╔════════════════════════════════════════════════════╗"
+    echo "║           配置来源说明                              ║"
+    echo "╚════════════════════════════════════════════════════╝"
+    if [ -f "$user_config_file" ]; then
+        echo -e "${YELLOW}⚠️ 当前使用 用户自定义配置 (vllm_config_user.sh)${NC}"
+        echo "  这些是你通过菜单修改后保存的配置"
+        echo "  如要恢复默认配置，请删除: $user_config_file"
+    else
+        echo -e "${BLUE}ℹ️ 当前使用 默认配置 (vllm_config_default.sh)${NC}"
+        echo "  通过'GPU配置管理'菜单修改的配置会被自动保存"
+    fi
+    echo ""
+}
+
 # 函数：快速配置并行参数
 configure_parallelism() {
     echo "╔════════════════════════════════════════════════════╗"
@@ -257,6 +350,7 @@ configure_parallelism() {
         echo -e "${GREEN}✅ 张量并行: $tensor_size${NC}"
     else
         echo -e "${RED}⚠️ 保持原值${NC}"
+        return
     fi
     
     # 管道并行
@@ -267,22 +361,24 @@ configure_parallelism() {
         echo -e "${GREEN}✅ 管道并行: $pipeline_size${NC}"
     else
         echo -e "${RED}⚠️ 保持原值${NC}"
+        return
     fi
     
-    # GPU列表
-    echo -n "GPU列表 (当前: ${GPU_INDICES:-自动}) [0,1,2,3]: "
-    read -r gpu_indices
-    if [ -z "$gpu_indices" ]; then
-        GPU_INDICES=""
-        ENABLE_MULTI_GPU_INFERENCE="false"
-        echo -e "${GREEN}✅ 使用自动模式${NC}"
-    elif validate_gpu_list "$gpu_indices"; then
-        GPU_INDICES=$gpu_indices
-        ENABLE_MULTI_GPU_INFERENCE="true"
-        echo -e "${GREEN}✅ GPU列表: $gpu_indices${NC}"
-    else
-        echo -e "${RED}❌ 无效格式，保持原值${NC}"
+    # 计算所需GPU数量
+    local REQUIRED_GPUS=$((TENSOR_PARALLEL_SIZE * PIPELINE_PARALLEL_SIZE))
+    echo ""
+    echo -e "${CYAN}📊 所需GPU数量: $REQUIRED_GPUS 个${NC}"
+    echo ""
+    
+    # 提示用户需要设置GPU
+    if [ "$REQUIRED_GPUS" -gt 1 ]; then
+        echo -e "${YELLOW}⚠️ 注意: 你设置了多GPU并行，请在'选择GPU'菜单中设置相应的GPU列表${NC}"
     fi
+    # 自动保存配置
+    echo ""
+    echo -e "${YELLOW}💾 正在保存配置...${NC}"
+    save_user_config
+    echo -e "${GREEN}✅ 配置已保存${NC}"
 }
 
 # 函数：显示配置摘要
@@ -291,31 +387,46 @@ show_config_summary() {
     echo "║           当前配置摘要                              ║"
     echo "╚════════════════════════════════════════════════════╝"
     
+    # 计算所需GPU数量
+    local REQUIRED_GPUS=$((TENSOR_PARALLEL_SIZE * PIPELINE_PARALLEL_SIZE))
+    
+    # 并行化配置
+    echo "📊 并行配置:"
+    echo "  ├─ 张量并行大小: ${CYAN}$TENSOR_PARALLEL_SIZE${NC}"
+    echo "  ├─ 管道并行大小: ${CYAN}$PIPELINE_PARALLEL_SIZE${NC}"
+    echo "  └─ 所需GPU数量: ${YELLOW}$REQUIRED_GPUS${NC}"
+    
     # GPU选择模式
+    echo ""
+    echo "🎮 GPU选择模式:"
     if [ -n "$MANUAL_CUDA_IDX" ]; then
-        echo "GPU选择: ${GREEN}手动指定 GPU $MANUAL_CUDA_IDX${NC}"
+        echo "  └─ ${GREEN}手动指定: GPU $MANUAL_CUDA_IDX${NC}"
     else
-        echo "GPU选择: ${YELLOW}自动选择${NC}"
+        echo "  └─ ${YELLOW}自动选择${NC}"
+    fi
+    
+    # 多GPU配置
+    if [ "$REQUIRED_GPUS" -gt 1 ]; then
+        if [ -n "$GPU_INDICES" ]; then
+            echo ""
+            echo "🎮 多GPU配置:"
+            echo "  └─ GPU列表: ${GREEN}$GPU_INDICES${NC}"
+        else
+            echo ""
+            echo "🎮 多GPU配置:"
+            echo "  └─ ${YELLOW}未设置 (需要设置 $REQUIRED_GPUS 个GPU)${NC}"
+        fi
     fi
     
     # 显存配置
+    echo ""
+    echo "💾 显存配置:"
     if [ -n "$CUSTOM_GPU_MEMORY_UTIL" ]; then
-        echo "显存利用: ${GREEN}自定义 $CUSTOM_GPU_MEMORY_UTIL${NC}"
+        echo "  └─ ${GREEN}自定义 $CUSTOM_GPU_MEMORY_UTIL${NC}"
     elif [ "$LOW_MEMORY_MODE" = "true" ]; then
-        echo "显存利用: ${YELLOW}低显存模式${NC}"
+        echo "  └─ ${YELLOW}低显存模式${NC}"
     else
-        echo "显存利用: ${BLUE}高效模式 (0.95)${NC}"
-    fi
-    
-    # 并行化配置
-    echo "张量并行: ${CYAN}$TENSOR_PARALLEL_SIZE${NC}"
-    echo "管道并行: ${CYAN}$PIPELINE_PARALLEL_SIZE${NC}"
-    
-    # 多GPU配置
-    if [ "$ENABLE_MULTI_GPU_INFERENCE" = "true" ] && [ -n "$GPU_INDICES" ]; then
-        echo "多GPU模式: ${GREEN}启用 ($GPU_INDICES)${NC}"
-    else
-        echo "多GPU模式: ${YELLOW}禁用${NC}"
+        echo "  └─ ${BLUE}高效模式 (0.95)${NC}"
     fi
 }
 
@@ -351,18 +462,53 @@ gpu_config() {
                 read -r sel
                 case $sel in
                     1)
-                        echo -n "输入GPU索引: "
-                        read -r idx
-                        if validate_gpu_idx "$idx"; then
-                            MANUAL_CUDA_IDX=$idx
-                            echo -e "${GREEN}✅ 已设置 GPU $idx${NC}"
+                        local REQUIRED_GPUS=$((TENSOR_PARALLEL_SIZE * PIPELINE_PARALLEL_SIZE))
+                        if [ "$REQUIRED_GPUS" -eq 1 ]; then
+                            echo -n "输入GPU索引: "
+                            read -r idx
+                            if validate_gpu_idx "$idx"; then
+                                MANUAL_CUDA_IDX=$idx
+                                GPU_INDICES=""
+                                echo -e "${GREEN}✅ 已设置单GPU模式: GPU $idx${NC}"
+                                save_user_config
+                            else
+                                echo -e "${RED}❌ 无效索引${NC}"
+                            fi
                         else
-                            echo -e "${RED}❌ 无效索引${NC}"
+                            echo -n "输入GPU索引列表 (用逗号分隔，需要 $REQUIRED_GPUS 个GPU): "
+                            read -r gpus
+                            if validate_gpu_list "$gpus"; then
+                                local gpu_count=$(echo "$gpus" | tr ',' '\n' | wc -l)
+                                if [ "$gpu_count" -eq "$REQUIRED_GPUS" ]; then
+                                    MANUAL_CUDA_IDX=""
+                                    GPU_INDICES=$gpus
+                                    ENABLE_MULTI_GPU_INFERENCE="true"
+                                    echo -e "${GREEN}✅ 已设置多GPU模式: $gpus${NC}"
+                                    save_user_config
+                                else
+                                    echo -e "${RED}❌ GPU数量不匹配 (需要 $REQUIRED_GPUS 个，你输入了 $gpu_count 个)${NC}"
+                                fi
+                            else
+                                echo -e "${RED}❌ 无效格式${NC}"
+                            fi
                         fi
                         ;;
                     2)
-                        MANUAL_CUDA_IDX=""
-                        echo -e "${GREEN}✅ 已设置自动选择${NC}"
+                        local REQUIRED_GPUS=$((TENSOR_PARALLEL_SIZE * PIPELINE_PARALLEL_SIZE))
+                        if [ "$REQUIRED_GPUS" -eq 1 ]; then
+                            MANUAL_CUDA_IDX=""
+                            GPU_INDICES=""
+                            ENABLE_MULTI_GPU_INFERENCE="false"
+                            save_user_config
+                            echo -e "${GREEN}✅ 已设置为自动选择单GPU${NC}"
+                        else
+                            # 自动选择N个最空闲的GPU
+                            GPU_INDICES=$(get_best_n_gpus "$REQUIRED_GPUS")
+                            MANUAL_CUDA_IDX=""
+                            ENABLE_MULTI_GPU_INFERENCE="true"
+                            echo -e "${GREEN}✅ 已自动选择 $REQUIRED_GPUS 个最空闲的GPU: $GPU_INDICES${NC}"
+                            save_user_config
+                        fi
                         ;;
                 esac
                 ;;
@@ -378,6 +524,7 @@ gpu_config() {
                         if validate_memory_util "$util"; then
                             CUSTOM_GPU_MEMORY_UTIL=$util
                             echo -e "${GREEN}✅ 已设置 $util${NC}"
+                            save_user_config
                         else
                             echo -e "${RED}❌ 无效值${NC}"
                         fi
@@ -385,6 +532,7 @@ gpu_config() {
                     2)
                         CUSTOM_GPU_MEMORY_UTIL=""
                         echo -e "${GREEN}✅ 已重置为默认${NC}"
+                        save_user_config
                         ;;
                 esac
                 ;;
@@ -395,9 +543,11 @@ gpu_config() {
                 if [ "$LOW_MEMORY_MODE" = "true" ]; then
                     LOW_MEMORY_MODE="false"
                     echo -e "${GREEN}✅ 已禁用低显存模式${NC}"
+                    save_user_config
                 else
                     LOW_MEMORY_MODE="true"
                     echo -e "${GREEN}✅ 已启用低显存模式${NC}"
+                    save_user_config
                 fi
                 ;;
             0)
@@ -457,16 +607,49 @@ start_server() {
     # 提取模型友好名称
     local MODEL_NAME=$(basename "$SELECTED_MODEL")
     
-    # 选择GPU
-    if [ -n "$MANUAL_CUDA_IDX" ]; then
-        CUDA_IDX="$MANUAL_CUDA_IDX"
-        echo "🎮 使用手动指定的GPU: $CUDA_IDX"
-    else
-        CUDA_IDX=$(get_best_cuda_idx)
-        echo "🚀 自动选择空闲显存最大的GPU: $CUDA_IDX"
-    fi
+    # 计算所需GPU数量
+    local REQUIRED_GPUS=$((TENSOR_PARALLEL_SIZE * PIPELINE_PARALLEL_SIZE))
     
-    export CUDA_VISIBLE_DEVICES=$CUDA_IDX
+    # 🔧 核心逻辑：根据并行参数确定GPU配置
+    if [ "$REQUIRED_GPUS" -eq 1 ]; then
+        # 单GPU模式
+        if [ -n "$MANUAL_CUDA_IDX" ]; then
+            CUDA_IDX="$MANUAL_CUDA_IDX"
+            echo "🎮 使用手动指定的GPU: $CUDA_IDX"
+        else
+            CUDA_IDX=$(get_best_cuda_idx)
+            echo "🚀 自动选择空闲显存最大的GPU: $CUDA_IDX"
+        fi
+        ENABLE_MULTI_GPU_INFERENCE="false"
+        GPU_INDICES=""
+        export CUDA_VISIBLE_DEVICES=$CUDA_IDX
+    else
+        # 多GPU模式
+        if [ -z "$GPU_INDICES" ]; then
+            echo -e "${RED}❌ 错误: 张量并行 ($TENSOR_PARALLEL_SIZE) × 管道并行 ($PIPELINE_PARALLEL_SIZE) = $REQUIRED_GPUS 个GPU${NC}"
+            echo -e "${RED}❌ 但未设置GPU列表。请先在'GPU配置管理'中设置相应的GPU列表${NC}"
+            echo -e "${YELLOW}按回车键返回...${NC}"
+            read -r
+            return 1
+        fi
+        
+        # ✅ 新增：验证GPU列表数量是否与并行参数匹配
+        local gpu_count=$(echo "$GPU_INDICES" | tr ',' '\n' | wc -l)
+        if [ "$gpu_count" -ne "$REQUIRED_GPUS" ]; then
+            echo -e "${RED}❌ 错误: GPU数量不匹配!${NC}"
+            echo -e "${RED}❌ 需要 $REQUIRED_GPUS 个GPU（张量$TENSOR_PARALLEL_SIZE × 管道$PIPELINE_PARALLEL_SIZE）${NC}"
+            echo -e "${RED}❌ 但GPU列表中有 $gpu_count 个GPU: $GPU_INDICES${NC}"
+            echo -e "${YELLOW}请先在'GPU配置管理' -> '选择GPU'中重新配置GPU列表${NC}"
+            echo -e "${YELLOW}按回车键返回...${NC}"
+            read -r
+            return 1
+        fi
+        
+        ENABLE_MULTI_GPU_INFERENCE="true"
+        echo "🎮 使用多GPU模式，GPU列表: $GPU_INDICES"
+        export CUDA_VISIBLE_DEVICES="$GPU_INDICES"
+    fi
+
 
     # 判断端口占用，如果占用则提示用户检查服务运行情况，调用 nvitop，并中断启动
     if check_port_in_use $PORT; then
@@ -512,51 +695,55 @@ start_server() {
     
     # 设置显存参数
     local GPU_MEMORY_UTIL
-    local MAX_MODEL_LEN="23056"   # 默认最大序列长度
+    local FINAL_MAX_MODEL_LEN="$MAX_MODEL_LEN"   # 使用从配置文件加载的值
     
-    # 显存使用率优先级: 自定义 > 低利用率模式 > 默认90%
+    # 显存使用率优先级: 自定义 > 低利用率模式 > 默认配置
     if [ -n "$CUSTOM_GPU_MEMORY_UTIL" ]; then
         GPU_MEMORY_UTIL="$CUSTOM_GPU_MEMORY_UTIL"
-        echo "🔧 显存配置: 使用自定义显存使用率 ${GPU_MEMORY_UTIL} (${CUSTOM_GPU_MEMORY_UTIL})"
+        echo "🔧 显存配置: 使用自定义显存使用率 ${GPU_MEMORY_UTIL}"
     elif [ "$LOW_MEMORY_MODE" = "true" ]; then
-        # 低利用率模式：根据模型名称调整参数
-        if [[ "$MODEL_NAME" == *"1.7B"* || "$MODEL_NAME" == *"1.8B"* ]]; then
-            GPU_MEMORY_UTIL="0.4"  # 小模型使用40%显存
-            MAX_MODEL_LEN="40960"
-        elif [[ "$MODEL_NAME" == *"2.8B"* || "$MODEL_NAME" == *"3B"* ]]; then
-            GPU_MEMORY_UTIL="0.5"  # 中等模型使用50%显存
-            MAX_MODEL_LEN="40960"
-        elif [[ "$MODEL_NAME" == *"7B"* || "$MODEL_NAME" == *"8B"* ]]; then
-            GPU_MEMORY_UTIL="0.7"  # 大模型使用70%显存
-            MAX_MODEL_LEN="40960"
+        # 低利用率模式：根据模型名称调整参数（使用配置文件中的预设）
+        if [[ "$MODEL_NAME" == *"$MEMORY_PRESET_SMALL_PATTERNS"* ]]; then
+            GPU_MEMORY_UTIL="$MEMORY_PRESET_SMALL_GPU_UTIL"
+            FINAL_MAX_MODEL_LEN="$MEMORY_PRESET_SMALL_MAX_LEN"
+            echo "🔧 显存配置: 小模型预设 - GPU利用率: ${GPU_MEMORY_UTIL}, 序列长度: ${FINAL_MAX_MODEL_LEN}"
+        elif [[ "$MODEL_NAME" == *"$MEMORY_PRESET_MEDIUM_PATTERNS"* ]]; then
+            GPU_MEMORY_UTIL="$MEMORY_PRESET_MEDIUM_GPU_UTIL"
+            FINAL_MAX_MODEL_LEN="$MEMORY_PRESET_MEDIUM_MAX_LEN"
+            echo "🔧 显存配置: 中等模型预设 - GPU利用率: ${GPU_MEMORY_UTIL}, 序列长度: ${FINAL_MAX_MODEL_LEN}"
+        elif [[ "$MODEL_NAME" == *"$MEMORY_PRESET_LARGE_PATTERNS"* ]]; then
+            GPU_MEMORY_UTIL="$MEMORY_PRESET_LARGE_GPU_UTIL"
+            FINAL_MAX_MODEL_LEN="$MEMORY_PRESET_LARGE_MAX_LEN"
+            echo "🔧 显存配置: 大模型预设 - GPU利用率: ${GPU_MEMORY_UTIL}, 序列长度: ${FINAL_MAX_MODEL_LEN}"
+        elif [[ "$MODEL_NAME" == *"$MEMORY_PRESET_QUANTIZED_PATTERNS"* ]]; then
+            GPU_MEMORY_UTIL="$MEMORY_PRESET_QUANTIZED_GPU_UTIL"
+            FINAL_MAX_MODEL_LEN="$MEMORY_PRESET_QUANTIZED_MAX_LEN"
+            echo "🔧 显存配置: 量化模型预设 - GPU利用率: ${GPU_MEMORY_UTIL}, 序列长度: ${FINAL_MAX_MODEL_LEN}"
         else
-            GPU_MEMORY_UTIL="0.6"  # 未知模型使用60%显存
-            MAX_MODEL_LEN="40960"
+            GPU_MEMORY_UTIL="$MEMORY_PRESET_DEFAULT_GPU_UTIL"
+            FINAL_MAX_MODEL_LEN="$MEMORY_PRESET_DEFAULT_MAX_LEN"
+            echo "🔧 显存配置: 默认预设 - GPU利用率: ${GPU_MEMORY_UTIL}, 序列长度: ${FINAL_MAX_MODEL_LEN}"
         fi
-        echo "🔧 显存配置: 低利用率模式 - 根据模型大小自动设置 ${GPU_MEMORY_UTIL} (${MODEL_NAME})"
     else
-        # 默认使用95%显存利用率
-        GPU_MEMORY_UTIL="0.95"
-        echo "🔧 显存配置: 使用默认高效模式 ${GPU_MEMORY_UTIL} (95%)"
+        # 使用默认配置文件中的GPU显存利用率
+        GPU_MEMORY_UTIL="$CONFIG_PARALLEL_GPU_MEMORY_UTILIZATION"
+        echo "🔧 显存配置: 使用默认配置 - GPU利用率: ${GPU_MEMORY_UTIL} (${CONFIG_PARALLEL_GPU_MEMORY_UTILIZATION}), 序列长度: ${FINAL_MAX_MODEL_LEN}"
     fi
     
-    EXTRA_ARGS="$EXTRA_ARGS --max-model-len $MAX_MODEL_LEN"
-    echo "📏 最大序列长度: $MAX_MODEL_LEN"
+    EXTRA_ARGS="$EXTRA_ARGS --max-model-len $FINAL_MAX_MODEL_LEN"
+    echo "📏 最大序列长度: $FINAL_MAX_MODEL_LEN"
     
-    # 设置分布式推理配置
-    if [ "$ENABLE_MULTI_GPU_INFERENCE" = "true" ] && [ -n "$GPU_INDICES" ]; then
-        export CUDA_VISIBLE_DEVICES="$GPU_INDICES"
-        echo ""
+    # ====== 显示最终推理配置 ======
+    echo ""
+    if [ "$REQUIRED_GPUS" -gt 1 ]; then
         echo "📦 分布式推理配置:"
-        echo "  ✅ 多GPU推理模式: 已启用"
+        echo "  ✅ 多GPU推理模式"
         echo "  📊 张量并行大小: $TENSOR_PARALLEL_SIZE"
         echo "  📊 管道并行大小: $PIPELINE_PARALLEL_SIZE"
         echo "  🎮 使用GPU列表: $GPU_INDICES"
     else
-        export CUDA_VISIBLE_DEVICES=$CUDA_IDX
-        echo ""
-        echo "📦 推理配置:"
-        echo "  ✅ 单GPU推理模式"
+        echo "📦 单GPU推理配置:"
+        echo "  ✅ 单GPU模式"
         echo "  🎮 使用GPU: $CUDA_IDX"
     fi
     
@@ -568,11 +755,13 @@ start_server() {
         --model \"$SELECTED_MODEL\" \
         --served-model-name \"$MODEL_NAME\" \
         --port \"$PORT\" \
+        --dtype \"$DTYPE\" \
         --tensor-parallel-size $TENSOR_PARALLEL_SIZE \
         --pipeline-parallel-size $PIPELINE_PARALLEL_SIZE \
         --gpu-memory-utilization $GPU_MEMORY_UTIL \
-        --enable-auto-tool-choice \
-        --tool-call-parser hermes \
+        --block-size $BLOCK_SIZE \
+        $VLLM_ENABLE_AUTO_TOOL_CHOICE_FLAG \
+        --tool-call-parser $VLLM_TOOL_CALL_PARSER \
         $EXTRA_ARGS \
         > \"$LOG_FILE\" 2>&1 &"
     umask "$OLD_UMASK"

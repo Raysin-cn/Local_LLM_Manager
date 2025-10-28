@@ -18,6 +18,9 @@ model_list:
       model: huggingface/microsoft/DialoGPT-medium
       api_key: your-hf-token
 
+model_post: 12345
+
+
 # 代理服务器配置
 litellm_settings:
   # 日志级别
